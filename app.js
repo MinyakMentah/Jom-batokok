@@ -1,39 +1,17 @@
-/* =========================================================
-   JOM BATOKOK — ABSENSI KARYAWAN
-   app.js — Frontend Logic
-   ========================================================= */
 
 /* ---------------------------------------------------------
-   CONFIG — Arahkan URL ini ke Web App Google Apps Script Anda
+   CONFIG — Arahkan URL ini ke Web App Google Apps Script
    --------------------------------------------------------- */
 const GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxFmNHavAIn7kIenotdlZ3PZ5Pj-J0wh7Kv9Vr97-lj2tPorFZ2u8prxb3OZ9O_xz7AVg/exec";
 
-/* ---------------------------------------------------------
-   CONFIG — Master daftar nama karyawan (SEMUA cabang digabung)
-   Karyawan WAJIB pilih dari daftar ini (gak bisa ngetik bebas
-   lagi), biar nama di Sheets selalu konsisten/gak typo.
 
-   Tambah/kurangi nama di sini kapan aja kalau ada karyawan
-   baru/keluar — otomatis muncul/hilang di dropdown pilihan.
-   --------------------------------------------------------- */
 const MASTER_EMPLOYEE_NAMES = [
 "Dimas ahmadi", "Ade safitri", "Zharfa", "Najwa", "Dema", "Yuyun", 
-"Widyawati","Yuliyanti", "Ahyar","Radin", "Ridwan", "Sawitri", "Etty kusharsari", "Rini S.", "Nia kurniasih",
+"Widyawati","Teh Yuliyanti", "Ahyar","Radin", "Ridwan", "Sawitri", "Etty kusharsari", "Rini S.", "Nia kurniasih",
 "Yuliati", "Muflihah"
 ];
 
-/* ---------------------------------------------------------
-   CONFIG — Sistem geofencing (absen hanya bisa di area lokasi)
-   Koordinat 3 cabang di bawah ini diambil dari data resmi
-   "Jom Batokok" di Google Maps. Untuk "Central Kitchen",
-   silakan isi lat/lng-nya sendiri:
-   caranya buka Google Maps > tekan lama titik lokasi dapur
-   > salin 2 angka koordinat yang muncul di kotak pencarian.
 
-   radiusMeters = toleransi jarak (radius) dari titik tersebut.
-   Kalau lat/lng diisi `null`, pengecekan lokasi untuk cabang
-   itu otomatis DILEWATI (tidak diblokir).
-   --------------------------------------------------------- */
 const LOCATIONS_GEO = {
   "Jom Sinpasa": { lat: -6.2294775, lng: 107.0005841, radiusMeters: 20 },
   "Jom Santa": { lat: -6.2398766, lng: 106.8121225, radiusMeters: 20 },
