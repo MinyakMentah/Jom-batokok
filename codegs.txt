@@ -1,0 +1,367 @@
+/**
+ * =========================================================
+ * JOM BATOKOK — Backend Absensi (Google Apps Script)
+ * =========================================================
+ * Cara pakai singkat ada di bagian bawah file ini.
+ *
+ * Fungsi:
+ * 1. Menerima data absen (cabang, nama, status, foto, timestamp)
+ *    dari PWA lewat fetch() mode 'no-cors' (doPost).
+ * 2. Menyimpan foto selfie (base64) ke folder Google Drive.
+ * 3. Menulis 1 baris data ke Google Sheets, dengan link foto.
+ * 4. Menyediakan data "Absen Hari Ini" ke leaderboard PWA lewat
+ *    doGet, supaya semua HP di semua cabang lihat leaderboard
+ *    yang SAMA (bukan tersimpan sendiri-sendiri per HP lagi).
+ * ========================================================= */
+
+// ID spreadsheet Anda. WAJIB DIISI — lihat cara ambilnya di bagian
+// "CARA PAKAI" di paling bawah file ini (poin 2).
+const SPREADSHEET_ID = "1e6_RnBBlz8NGFPeJC4gX_-1J9qyjErg_5kTeyN5nSMY";
+
+// Karyawan yang absen MASUK-KELUAR 2x sehari (shift ganda).
+// Statusnya otomatis dikasih label "MASUK 1" / "KELUAR 1" /
+// "MASUK 2" / "KELUAR 2" dst di Sheets — dihitung otomatis
+// berdasarkan berapa kali dia udah absen dengan status yang
+// sama HARI INI. Karyawan lain di luar daftar ini tetap dapat
+// status polos "MASUK"/"KELUAR" seperti biasa.
+const DOUBLE_SHIFT_EMPLOYEES = ["Ahyar", "Ridwan"];
+
+// Nama folder Google Drive tempat semua foto selfie disimpan.
+// Kalau folder belum ada, script ini akan otomatis membuatnya.
+const DRIVE_FOLDER_NAME = "Jom Batokok - Foto Absensi";
+
+// Nama sheet (tab) tempat data absen dicatat.
+const SHEET_NAME = "Absensi";
+
+/**
+ * doGet — dipanggil PWA buat nampilin leaderboard "Absen Hari Ini".
+ * Cuma balikin baris yang tanggalnya SAMA DENGAN hari ini (zona
+ * waktu GMT+7 / WIB), jadi otomatis "reset" tiap hari tanpa perlu
+ * hapus data manual — datanya tetap ada semua di Sheet, cuma yang
+ * ditampilin ke leaderboard yang hari ini aja.
+ */
+/**
+ * Ubah nilai kolom Tanggal jadi string "dd/MM/yyyy", baik itu
+ * udah berupa teks maupun kadung ke-convert jadi Date sama Sheets.
+ */
+function toTanggalString(value) {
+  if (value instanceof Date) {
+    return Utilities.formatDate(value, "GMT+7", "dd/MM/yyyy");
+  }
+  return String(value).trim();
+}
+
+/**
+ * Sama kayak toTanggalString, tapi buat kolom Jam ("HH:mm:ss").
+ */
+function toJamString(value) {
+  if (value instanceof Date) {
+    return Utilities.formatDate(value, "GMT+7", "HH:mm:ss");
+  }
+  return String(value).trim();
+}
+
+function doGet(e) {
+  try {
+    const sheet = ambilAtauBuatSheet(SHEET_NAME);
+    const rows = sheet.getDataRange().getValues();
+    const todayStr = Utilities.formatDate(new Date(), "GMT+7", "dd/MM/yyyy");
+
+    const entries = [];
+    // mulai dari i=1 buat skip baris header
+    // urutan kolom: 0 Tanggal, 1 Jam, 2 Cabang, 3 Nama, 4 Status, 5 Link Foto, 6 Foto Thumbnail
+    for (let i = 1; i < rows.length; i++) {
+      const row = rows[i];
+      if (!row[0]) continue;
+
+      const rowTanggal = toTanggalString(row[0]);
+      if (rowTanggal !== todayStr) continue;
+
+      const namaValue = String(row[3] || "").trim();
+      // Kalau kolom "Nama" isinya malah link (biasanya gara-gara
+      // kolomnya kegeser/kesalahan saat edit manual di Sheets),
+      // skip baris ini biar gak nongol rusak di leaderboard.
+      if (!namaValue || /^https?:\/\//i.test(namaValue)) continue;
+
+      entries.push({
+        jam: toJamString(row[1]),
+        cabang: row[2],
+        nama: namaValue,
+        status: row[4],
+        foto: row[6] || "",
+      });
+    }
+
+    return ContentService
+      .createTextOutput(JSON.stringify({ result: "success", data: entries }))
+      .setMimeType(ContentService.MimeType.JSON);
+
+  } catch (err) {
+    console.error("doGet error:", err.toString());
+    return ContentService
+      .createTextOutput(JSON.stringify({ result: "error", message: err.toString(), data: [] }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+}
+
+function doPost(e) {
+  try {
+    const data = JSON.parse(e.postData.contents);
+
+    const cabang = data.cabang || "-";
+    const nama = data.nama || "-";
+    const status = data.status || "-";
+    const fotoBase64 = data.foto || "";
+    const timestamp = data.timestamp ? new Date(data.timestamp) : new Date();
+
+    const foto = fotoBase64 ? simpanFotoKeDrive(fotoBase64, nama, status, timestamp) : null;
+    const fotoUrl = foto ? foto.viewUrl : "";
+    const fotoThumbnail = foto ? foto.thumbnailUrl : "";
+
+    const tanggal = Utilities.formatDate(timestamp, "GMT+7", "dd/MM/yyyy");
+    const jam = Utilities.formatDate(timestamp, "GMT+7", "HH:mm:ss");
+
+    tulisKeSheet(tanggal, jam, cabang, nama, status, fotoUrl, fotoThumbnail);
+
+    return ContentService
+      .createTextOutput(JSON.stringify({ result: "success" }))
+      .setMimeType(ContentService.MimeType.JSON);
+
+  } catch (err) {
+    // Catat error ke log Executions supaya bisa dicek kalau ada masalah
+    console.error("doPost error:", err.toString());
+    return ContentService
+      .createTextOutput(JSON.stringify({ result: "error", message: err.toString() }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+}
+
+/**
+ * Fungsi ini bisa dijalankan manual dari editor Apps Script
+ * (pilih function "testKoneksi" di dropdown atas, lalu klik Run)
+ * untuk mengecek apakah SPREADSHEET_ID sudah benar dan izin akses
+ * sudah diberikan, TANPA perlu lewat PWA dulu.
+ */
+function testKoneksi() {
+  const sheet = ambilAtauBuatSheet(SHEET_NAME);
+  const now = new Date();
+  const tanggal = Utilities.formatDate(now, "GMT+7", "dd/MM/yyyy");
+  const jam = Utilities.formatDate(now, "GMT+7", "HH:mm:ss");
+  sheet.appendRow([tanggal, jam, "TEST", "Percobaan Manual", "TEST", "", ""]);
+  Logger.log("Berhasil! Cek tab '" + SHEET_NAME + "' di spreadsheet Anda.");
+}
+
+/**
+ * Menyimpan gambar base64 ke Google Drive.
+ * Return 2 macam URL:
+ * - viewUrl: link buat dibuka manual di Drive (yang muncul di Sheet)
+ * - thumbnailUrl: link direct-embed buat ditampilin sebagai foto
+ *   kecil di leaderboard PWA
+ */
+function simpanFotoKeDrive(base64Data, nama, status, timestamp) {
+  const folder = ambilAtauBuatFolder(DRIVE_FOLDER_NAME);
+
+  // Buang prefix "data:image/jpeg;base64," kalau ada
+  const base64Clean = base64Data.split(",")[1] || base64Data;
+  const bytes = Utilities.base64Decode(base64Clean);
+
+  const formatWaktu = Utilities.formatDate(timestamp, "GMT+7", "yyyyMMdd_HHmmss");
+  const namaFile = `${nama}_${status}_${formatWaktu}.jpg`;
+
+  const blob = Utilities.newBlob(bytes, "image/jpeg", namaFile);
+  const file = folder.createFile(blob);
+
+  // WAJIB "Anyone with the link" biar fotonya bisa nge-load sebagai
+  // <img> di PWA (leaderboard). Kalau di-set private, foto gak bakal
+  // muncul di leaderboard siapapun, termasuk yang punya akses Sheet-nya.
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+
+  const fileId = file.getId();
+
+  return {
+    viewUrl: file.getUrl(),
+    thumbnailUrl: `https://drive.google.com/thumbnail?id=${fileId}&sz=w200`,
+  };
+}
+
+/**
+ * Cari folder Drive dengan nama tertentu, buat baru kalau belum ada.
+ */
+function ambilAtauBuatFolder(namaFolder) {
+  const folders = DriveApp.getFoldersByName(namaFolder);
+  if (folders.hasNext()) {
+    return folders.next();
+  }
+  return DriveApp.createFolder(namaFolder);
+}
+
+/**
+ * Menulis 1 baris data absen ke Google Sheets.
+ * Pakai LockService supaya kalau ada 2+ device kirim data di
+ * saat yang hampir bersamaan, penulisannya di-antre otomatis
+ * (gak saling timpa / gak ada baris yang hilang).
+ *
+ * Khusus karyawan di DOUBLE_SHIFT_EMPLOYEES: statusnya otomatis
+ * ditambah label " 1" / " 2" dst, dihitung dari berapa kali dia
+ * udah absen dengan status yang sama (MASUK/KELUAR) di TANGGAL
+ * yang sama. Penghitungannya dilakukan DI DALAM lock yang sama
+ * biar gak ada race condition (misal 2 HP kirim MASUK barengan,
+ * dua-duanya harus tetep dapet nomor urut yang benar & beda).
+ */
+function tulisKeSheet(tanggal, jam, cabang, nama, status, fotoUrl, fotoThumbnail) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000); // tunggu maksimal 30 detik kalau lagi dipakai request lain
+
+  try {
+    const sheet = ambilAtauBuatSheet(SHEET_NAME);
+    const statusFinal = DOUBLE_SHIFT_EMPLOYEES.indexOf(nama) !== -1
+      ? hitungLabelShiftGanda(sheet, tanggal, nama, status)
+      : status;
+
+    const targetRow = sheet.getLastRow() + 1;
+
+    // PENTING: paksa kolom Tanggal (A) & Jam (B) di baris ini jadi
+    // format TEKS ("@") SEBELUM nulis nilainya. Kalau gak dipaksa,
+    // Google Sheets otomatis "mencerdaskan" teks "31/08/2026" jadi
+    // tipe Date asli, yang bikin perbandingan string di doGet gagal
+    // terus-terusan (makanya leaderboard kosong walau data masuk).
+    sheet.getRange(targetRow, 1, 1, 2).setNumberFormat("@");
+    sheet.getRange(targetRow, 1, 1, 7).setValues([[
+      tanggal, jam, cabang, nama, statusFinal, fotoUrl, fotoThumbnail,
+    ]]);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Hitung udah berapa kali "nama" absen dengan "status" yang sama
+ * di "tanggal" yang sama, lalu balikin label statusnya + nomor
+ * urut berikutnya. Contoh: kalau ini absen MASUK pertama hari
+ * ini -> "MASUK 1". Kalau udah pernah MASUK sekali sebelumnya
+ * -> ini jadi "MASUK 2". Dst, gak dibatasin maksimal.
+ */
+function hitungLabelShiftGanda(sheet, tanggal, nama, status) {
+  const rows = sheet.getDataRange().getValues();
+  let jumlahSebelumnya = 0;
+
+  // kolom: 0 Tanggal, 1 Jam, 2 Cabang, 3 Nama, 4 Status
+  for (let i = 1; i < rows.length; i++) {
+    const row = rows[i];
+    const cocokTanggal = row[0] === tanggal;
+    const cocokNama = row[3] === nama;
+    // pakai indexOf biar "MASUK 1" / "MASUK 2" ikut kehitung juga,
+    // bukan cuma yang persis sama dengan "MASUK" doang
+    const cocokStatus = String(row[4]).indexOf(status) === 0;
+
+    if (cocokTanggal && cocokNama && cocokStatus) {
+      jumlahSebelumnya++;
+    }
+  }
+
+  return `${status} ${jumlahSebelumnya + 1}`;
+}
+
+/**
+ * Cari sheet (tab) dengan nama tertentu di spreadsheet (via ID),
+ * buat baru + isi header kalau belum ada.
+ */
+function ambilAtauBuatSheet(namaSheet) {
+  const spreadsheet = SpreadsheetApp.openById(SPREADSHEET_ID);
+  let sheet = spreadsheet.getSheetByName(namaSheet);
+
+  if (!sheet) {
+    sheet = spreadsheet.insertSheet(namaSheet);
+    sheet.appendRow(["Tanggal", "Jam", "Cabang", "Nama Karyawan", "Status", "Link Foto", "Foto Thumbnail"]);
+    sheet.getRange(1, 1, 1, 7).setFontWeight("bold");
+    sheet.setFrozenRows(1);
+  }
+
+  return sheet;
+}
+
+/**
+ * =========================================================
+ * CARA PAKAI (baca ini sebelum deploy)
+ * =========================================================
+ * 1. Buat 1 Google Sheet baru (spreadsheet.google.com > Blank).
+ *
+ * 2. Ambil ID spreadsheet-nya dari URL di address bar browser.
+ *    Contoh URL:
+ *    https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/edit
+ *    ID-nya adalah bagian di antara "/d/" dan "/edit", yaitu:
+ *    1AbCdEfGhIjKlMnOpQrStUvWxYz
+ *    Copy ID itu, paste ke baris paling atas kode ini:
+ *    const SPREADSHEET_ID = "ISI_ID_SPREADSHEET_ANDA_DI_SINI";
+ *    ganti jadi:
+ *    const SPREADSHEET_ID = "1AbCdEfGhIjKlMnOpQrStUvWxYz";
+ *
+ * 3. Di spreadsheet yang sama, buka menu Extensions > Apps Script.
+ * 4. Hapus kode default (function myFunction(){}), lalu paste
+ *    SELURUH isi file Code.gs ini ke sana (yang SPREADSHEET_ID-nya
+ *    sudah Anda isi tadi).
+ * 5. Klik ikon Save (💾).
+ *
+ * 6. (SANGAT DISARANKAN) Tes dulu SEBELUM deploy:
+ *    - Di dropdown pilihan function (bagian atas, biasanya
+ *      tertulis "doPost"), ganti jadi "testKoneksi".
+ *    - Klik tombol "Run" (▶️).
+ *    - Kalau muncul minta izin (Authorize), klik "Advanced" >
+ *      "Go to (nama project) (unsafe)" > Allow. Ini normal,
+ *      script-nya buatan Anda sendiri jadi aman.
+ *    - Cek tab "Absensi" di spreadsheet Anda — kalau muncul baris
+ *      "TEST" baru, berarti SPREADSHEET_ID sudah benar dan
+ *      koneksinya jalan. Lanjut ke langkah 7.
+ *    - Kalau ERROR, baca pesan errornya (biasanya karena
+ *      SPREADSHEET_ID salah ketik/ke-copy kurang lengkap).
+ *
+ * 7. Klik tombol biru "Deploy" (kanan atas) > "New deployment".
+ * 8. Klik ikon gear ⚙️ di samping "Select type" > pilih "Web app".
+ * 9. Isi:
+ *    - Description   : bebas, misal "Absensi Jom Batokok"
+ *    - Execute as    : Me (akun Anda)
+ *    - Who has access: Anyone
+ * 10. Klik "Deploy" > Authorize lagi kalau diminta (sama seperti
+ *     langkah 6).
+ * 11. Setelah deploy selesai, akan muncul "Web app URL" seperti:
+ *     https://script.google.com/macros/s/XXXXXXXXXXXX/exec
+ *     COPY URL INI.
+ * 12. Paste URL itu ke app.js, ganti baris:
+ *     const GOOGLE_SCRIPT_URL = "YOUR_APP_SCRIPT_URL_HERE";
+ *     jadi:
+ *     const GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/XXXXXXXXXXXX/exec";
+ *
+ * CARA CEK KALAU MASIH GAK MASUK JUGA:
+ * - Di editor Apps Script, klik ikon jam (⏱️ "Executions") di
+ *   sidebar kiri. Di situ kelihatan setiap kali doPost dipanggil
+ *   dari PWA, lengkap sama status sukses/error-nya.
+ * - Kalau di situ KOSONG SAMA SEKALI setelah Anda coba absen dari
+ *   PWA, berarti request-nya belum sampai ke script (biasanya
+ *   salah copy GOOGLE_SCRIPT_URL di app.js, atau lupa deploy
+ *   ulang setelah edit kode).
+ * - Kalau ADA log tapi statusnya merah/error, klik baris itu
+ *   untuk baca pesan errornya.
+ *
+ * CATATAN:
+ * - Setiap kali Anda EDIT kode Code.gs ini setelah deploy pertama,
+ *   Anda harus bikin deployment baru lagi (Deploy > Manage deployments
+ *   > klik pensil ✏️ di deployment yang ada > New version > Deploy)
+ *   supaya perubahan kepakai. URL-nya akan tetap sama, jadi tidak
+ *   perlu ganti-ganti di app.js.
+ * - Foto selfie otomatis tersimpan di folder Drive bernama
+ *   "Jom Batokok - Foto Absensi" (dibuat otomatis).
+ *
+ * ⚠️ PENTING kalau Anda update dari versi SEBELUM ini (yang kolom
+ * pertamanya masih "Timestamp" gabungan tanggal+jam):
+ * Versi baru ini urutan kolomnya beda (Tanggal, Jam, Cabang, Nama,
+ * Status, Link Foto, Foto Thumbnail — total 7 kolom). Baris-baris
+ * LAMA di tab Absensi TIDAK otomatis ke-geser/ke-split, jadi bakal
+ * kelihatan "nyasar" di bawah header baru (misal data Cabang lama
+ * nongol di kolom Jam). Datanya tetap aman & lengkap kok, cuma
+ * tampilannya jadi gak sejajar sama header baru. Kalau mau rapi,
+ * Anda bisa manual pisahin kolom Timestamp lama itu jadi 2 kolom
+ * (pakai fitur "Split text to columns" di Sheets, atau rumus
+ * =TEXT(A2,"dd/mm/yyyy") dan =TEXT(A2,"hh:mm:ss")), atau paling
+ * gampang: biarin aja baris lama apa adanya, cukup baris BARU
+ * setelah update ini yang bakal rapi 7 kolom dari awal.
+ * ========================================================= */
