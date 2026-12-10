@@ -14,7 +14,7 @@ const MASTER_EMPLOYEE_NAMES = [
 
 const LOCATIONS_GEO = {
   "Jom Sinpasa": { lat: -6.2294775, lng: 107.0005841, radiusMeters: 20 },
-  "Jom Santa": { lat: -6.2398766, lng: 106.8121225, radiusMeters: 50 },
+  "Jom Santa": { lat: -6.2398758, lng: 106.8121216, radiusMeters: 50 },
   "Jom Galaxy": { lat: -6.2748538, lng: 106.9733628, radiusMeters: 20 },
   "Central Kitchen": { lat: -6.2443786, lng: 107.0273170, radiusMeters: 30 }, 
   "Office Puri": { lat: null, lng: null, radiusMeters: 30 },
